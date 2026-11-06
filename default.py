@@ -5,7 +5,6 @@ import urllib.parse
 import json
 import time
 import threading
-import pickle
 import base64
 
 import xbmc
@@ -19,52 +18,11 @@ from lib.playlist_library import get_autoplay_next_values, set_autoplay_next_val
 if not os.path.exists(ADDON_DATA_PATH):
     os.makedirs(ADDON_DATA_PATH)
 SKIP_DATA_FILE = os.path.join(ADDON_DATA_PATH, 'skip_intro_data.json')
-WINDOW_CACHE_FILE = os.path.join(ADDON_DATA_PATH, 'window_cache.pickle')
 try:
     HANDLE = int(sys.argv[1])
 except (IndexError, ValueError):
     HANDLE = -1
 
-
-def prefetch_data_for_window():
-    try:
-        log("Starting window prefetch...")
-        # 1. Load state from Skin
-        filter_state = {}
-        blob = xbmc.getInfoLabel('Skin.String(MFG.State)')
-        if blob:
-            try:
-                decoded = base64.b64decode(blob).decode('utf-8')
-                filter_state = json.loads(decoded)
-            except Exception as e:
-                log(f"Error loading state blob: {e}")
-
-        # 2. Convert state to filters
-        filters = {}
-        for group, item in filter_state.items():
-            if group == 'filter.rating':
-                for obj in item:
-                    val = obj.get('value')
-                    if val:
-                        filters[f"{group}.{val}"] = True
-            else:
-                val = item.get('value')
-                if val is not None:
-                    filters[group] = val
-        
-        # 3. Fetch items
-        log(f"Prefetching with filters: {filters}")
-        filter_limit = int(get_setting('filter_limit') or 300)
-        items = library.jsonrpc_get_items(filters=filters, limit=filter_limit)
-        
-        # 4. Save to cache
-        with open(WINDOW_CACHE_FILE, 'wb') as f:
-            pickle.dump(items, f)
-            
-        log(f"Window prefetch complete. Saved {len(items)} items.")
-        
-    except Exception as e:
-        log(f"Error in prefetch_data_for_window: {e}")
 
 def load_skip_data():
     if not os.path.exists(SKIP_DATA_FILE):
@@ -690,9 +648,6 @@ def set_home_background(image):
 
 def launch_t9():
     log("Launching T9 Input Window")
-    # Start prefetch thread immediately
-    threading.Thread(target=prefetch_data_for_window).start()
-
     # Set initial ReloadID to trigger list load immediately with current state
     xbmcgui.Window(10000).setProperty("MFG.ReloadID", "first_" + str(time.time()))
     # 初始状态设为刷新中，以便窗口打开时先隐藏列表，加载完后再淡入
@@ -743,38 +698,6 @@ def filter_list(reload_param):
     if reload_param.startswith("clear_"):
         xbmcplugin.endOfDirectory(HANDLE, cacheToDisc=False)
         return
-
-    # Check cache if first load
-    if reload_param.startswith("first_"):
-        # Wait for cache file (max 1000ms)
-        waited = 0
-        while not os.path.exists(WINDOW_CACHE_FILE) and waited < 20:
-            xbmc.sleep(50)
-            waited += 1
-
-    if reload_param.startswith("first_") and waited < 20:
-        try:
-            log(f"Found window cache: {WINDOW_CACHE_FILE}")
-            with open(WINDOW_CACHE_FILE, 'rb') as f:
-                items = pickle.load(f)
-
-            log(f"Loaded {len(items)} items from window cache.")
-            
-            list_items = []
-            for m in items:
-                li, url, is_folder = library.create_list_item(m)
-                if li:
-                    list_items.append((url, li, is_folder))
-            
-            xbmcplugin.addDirectoryItems(HANDLE, list_items, len(list_items))
-            xbmcplugin.endOfDirectory(HANDLE, cacheToDisc=False)
-            try: os.remove(WINDOW_CACHE_FILE)
-            except: pass
-            return
-        except Exception as e:
-            log(f"Error loading window cache: {e}")
-            try: os.remove(WINDOW_CACHE_FILE)
-            except: pass
 
     import base64
     
