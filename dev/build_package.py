@@ -15,7 +15,7 @@ def get_addon_info():
 def zip_addon(addon_id, version):
     # Current directory is the root of the addon
     cwd = os.getcwd()
-    folder_name = os.path.basename(cwd)
+    folder_name = addon_id
     
     # Output filename: foldername-version.zip
     zip_name = f"{folder_name}-{version}.zip"
@@ -60,6 +60,7 @@ def zip_addon(addon_id, version):
                 zipf.write(file_path, arcname)
                 
     print("Package creation completed successfully.")
+    return zip_path
 
 if __name__ == "__main__":
     try:
@@ -67,3 +68,4 @@ if __name__ == "__main__":
         zip_addon(addon_id, version)
     except Exception as e:
         print(f"Error: {e}")
+        raise SystemExit(1) from e

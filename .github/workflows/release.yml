@@ -1,0 +1,76 @@
+name: Release
+
+"on":
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the tagged source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and verify the Kodi package
+        id: package
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          from zipfile import ZipFile
+
+          from dev.build_package import get_addon_info, zip_addon
+
+          addon_id, version = get_addon_info()
+          tag = os.environ['GITHUB_REF_NAME']
+          if not addon_id or not version or tag != f'v{version}':
+              raise SystemExit(f'Tag {tag} does not match addon.xml version {version}')
+
+          package = Path(zip_addon(addon_id, version))
+          with ZipFile(package) as archive:
+              if archive.testzip() is not None:
+                  raise SystemExit('The installation package is corrupt')
+              names = set(archive.namelist())
+              if any(not name.startswith(f'{addon_id}/') for name in names):
+                  raise SystemExit('The ZIP directory must match the addon ID')
+              for name in ('addon.xml', 'default.py', 'service.py', 'icon.png', 'resources/settings.xml'):
+                  if f'{addon_id}/{name}' not in names:
+                      raise SystemExit(f'Missing required file: {name}')
+              manifest = ElementTree.fromstring(archive.read(f'{addon_id}/addon.xml'))
+              if (manifest.get('id'), manifest.get('version')) != (addon_id, version):
+                  raise SystemExit('The packaged manifest does not match the tagged source')
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f'path={package}', file=output)
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          PACKAGE_PATH: ${{ steps.package.outputs.path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if release=$(gh release view "$RELEASE_TAG" --json isDraft,assets 2>/dev/null); then
+            if jq -e '.isDraft' <<< "$release" >/dev/null; then
+              gh release upload "$RELEASE_TAG" "$PACKAGE_PATH" --clobber
+              gh release edit "$RELEASE_TAG" --draft=false
+            elif ! jq -e --arg name "$(basename "$PACKAGE_PATH")" '.assets | any(.name == $name)' <<< "$release" >/dev/null; then
+              gh release upload "$RELEASE_TAG" "$PACKAGE_PATH"
+            fi
+          else
+            gh release create "$RELEASE_TAG" "$PACKAGE_PATH" \
+              --verify-tag --title "$RELEASE_TAG" --notes-from-tag
+          fi
