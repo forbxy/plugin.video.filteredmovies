@@ -3,6 +3,17 @@
     <section id="plugin.video.filteredmovies">
         <category id="general" label="32001" help="">
             <group id="1">
+                <setting id="video_library_access" type="string" label="32037" help="32038">
+                    <level>0</level>
+                    <default>sqlite</default>
+                    <constraints>
+                        <options>
+                            <option label="32039">jsonrpc</option>
+                            <option label="32040">sqlite</option>
+                        </options>
+                    </constraints>
+                    <control type="spinner" format="string"/>
+                </setting>
                 <setting id="input_mode" type="string" label="32002" help="32003">
                     <level>0</level>
                     <default>digit_letter</default>
@@ -63,7 +74,7 @@
                 </setting>
                 <setting id="auto_load_iso_subtitles" type="boolean" label="32035" help="32036">
                     <level>0</level>
-                    <default>true</default>
+                    <default>false</default>
                     <control type="toggle"/>
                 </setting>
                 <setting id="osd_selector_position" type="string" label="32026" help="32027">

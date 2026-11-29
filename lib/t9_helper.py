@@ -5,6 +5,8 @@ from .common import ADDON_PATH as DEFAULT_ADDON_PATH
 from .common import get_setting
 from .common import jsonrpc_request
 from .common import log
+from .library_access import get_access
+from .sqlite_library import SQLiteLibraryError
 import xbmcvfs
 import xbmc
 import itertools
@@ -92,9 +94,12 @@ class T9Helper:
         任一类型存在未准备条目时执行电影 C16 + 剧集 C09 的准备流程。
         skip_check=True 时跳过检查，直接全量比对更新。
         """
+        access = get_access(self.ADDON_ID)
+        if not access.available:
+            return False
         if not skip_check:
-            movie_unprepared = self._has_unprepared_originaltitle_entries("movie")
-            tvshow_unprepared = self._has_unprepared_originaltitle_entries("tvshow")
+            movie_unprepared = self._has_unprepared_originaltitle_entries(access, "movie")
+            tvshow_unprepared = self._has_unprepared_originaltitle_entries(access, "tvshow")
 
             if not movie_unprepared and not tvshow_unprepared:
                 log("ensure_search_index_ready finished: query check passed, all ready.")
@@ -109,7 +114,10 @@ class T9Helper:
                 f"Detected unprepared {' and '.join(missing_targets)} via originaltitle query. "
                 "Start preparing movie C16 and tvshow C09."
             )
-        prepared = self._prepare_all_items(show_progress=show_progress)
+        try:
+            prepared = self._prepare_all_items(access, show_progress=show_progress)
+        except SQLiteLibraryError:
+            return False
         log(f"ensure_search_index_ready finished: prepared={prepared}.")
         return prepared
 
@@ -261,7 +269,7 @@ class T9Helper:
             log(f"JSON-RPC batch error: {result.get('error')}")
         return result
 
-    def _get_all_movies_rpc(self, properties=None):
+    def _get_all_movies(self, access, properties=None):
         props = properties or ["title", self._get_search_field()]
         json_query = {
             "jsonrpc": "2.0",
@@ -272,10 +280,10 @@ class T9Helper:
             },
             "id": 1
         }
-        result = self._jsonrpc(json_query)
+        result = access.read(json_query)
         return result.get('movies', []) if isinstance(result, dict) else []
 
-    def _get_all_tvshows_rpc(self, properties=None):
+    def _get_all_tvshows(self, access, properties=None):
         props = properties or ["title", self._get_search_field()]
         json_query = {
             "jsonrpc": "2.0",
@@ -286,10 +294,10 @@ class T9Helper:
             },
             "id": 1
         }
-        result = self._jsonrpc(json_query)
+        result = access.read(json_query)
         return result.get('tvshows', []) if isinstance(result, dict) else []
 
-    def _get_all_moviesets_rpc(self, properties=None):
+    def _get_all_moviesets(self, access, properties=None):
         props = properties or ["title", "plot"]
         json_query = {
             "jsonrpc": "2.0",
@@ -300,10 +308,10 @@ class T9Helper:
             },
             "id": 1
         }
-        result = self._jsonrpc(json_query)
+        result = access.read(json_query)
         return result.get('sets', []) if isinstance(result, dict) else []
 
-    def _has_unprepared_originaltitle_entries(self, media_type):
+    def _has_unprepared_originaltitle_entries(self, access, media_type):
         """
         检查是否存在搜索字段缺少数字索引的条目。
         仅拉取 1 条用于 existence check。
@@ -386,7 +394,7 @@ class T9Helper:
             "id": f"search_index_unprepared_{media_type}",
         }
 
-        result = self._jsonrpc(query)
+        result = access.read(query)
         if not isinstance(result, dict):
             # 查询异常时保守处理：视为未准备，触发准备流程。
             log(f"Query unprepared {media_type} failed, fallback to prepare.", xbmc.LOGWARNING)
@@ -423,13 +431,15 @@ class T9Helper:
         result = self._jsonrpc(query)
         return result == "OK"
 
-    def _flush_field_updates(self, media_type, pending_updates):
+    def _flush_field_updates(self, access, media_type, pending_updates):
         """
         批量提交字段更新，批量失败或单项失败时回退到单条提交。
         pending_updates: [{"id": ..., "value": ...}, ...]
         """
         if not pending_updates:
             return 0
+        if access.mode == 'sqlite':
+            return access.write_index(media_type, pending_updates)
 
         rpc_map = self._get_media_rpc_map()
         rpc_method, id_param, value_param = rpc_map[media_type]
@@ -572,7 +582,7 @@ class T9Helper:
             return ""
         return "|".join(parts)
 
-    def _prepare_all_items(self, show_progress=True):
+    def _prepare_all_items(self, access, show_progress=True):
         dialog = None
         if show_progress:
             dialog = xbmcgui.DialogProgress()
@@ -582,11 +592,11 @@ class T9Helper:
                 dialog.create("搜索索引准备中")
 
         sf = self._get_search_field()
-        movies = self._get_all_movies_rpc(properties=["title", sf])
-        tvshows = self._get_all_tvshows_rpc(properties=["title", sf])
+        movies = self._get_all_movies(access, properties=["title", sf])
+        tvshows = self._get_all_tvshows(access, properties=["title", sf])
 
         enable_set_search = get_setting('enable_set_search', addon_id=self.ADDON_ID) == 'true'
-        moviesets = self._get_all_moviesets_rpc(properties=["title", "plot"])
+        moviesets = self._get_all_moviesets(access, properties=["title", "plot"])
 
         total = len(movies) + len(tvshows) + len(moviesets)
         if total <= 0:
@@ -627,16 +637,17 @@ class T9Helper:
                             target_value = self._compute_target_original(source_title, current_value, media_type)
                         if target_value != current_value:
                             pending_updates.append(
-                                {"id": item_id, "value": target_value}
+                                {"id": item_id, "value": target_value,
+                                 "title": title, "previous": current_value}
                             )
                             if len(pending_updates) >= self.UPDATE_BATCH_SIZE:
-                                updated += self._flush_field_updates(media_type, pending_updates)
+                                updated += self._flush_field_updates(access, media_type, pending_updates)
                                 pending_updates = []
 
                     self._update_progress(dialog, processed, total, kind, title)
 
                 if not canceled and pending_updates:
-                    updated += self._flush_field_updates(media_type, pending_updates)
+                    updated += self._flush_field_updates(access, media_type, pending_updates)
                 if canceled:
                     break
         finally:

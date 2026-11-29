@@ -4,14 +4,15 @@ import sys
 import urllib.parse
 import json
 import time
-import threading
 import base64
+import uuid
 
 import xbmc
 import xbmcgui
 import xbmcplugin
 
 from lib.common import ADDON_PATH, ADDON_DATA_PATH, get_setting, get_skin_name, jsonrpc_request, notification, log
+from lib import filter_cache, library_access
 from lib import video_library as library
 from lib.playlist_library import get_autoplay_next_values, set_autoplay_next_values
 
@@ -166,8 +167,8 @@ def record_skip_point():
                     media_type = item.get('type')
                     
                     if movie_id and media_type == 'movie':
-                        # 使用 JSON-RPC 获取历史进度
-                        res_resume_json = jsonrpc_request({
+                        # 通过所选片库访问方式获取历史进度。
+                        res_resume_json = library_access.get_access().read({
                             "jsonrpc": "2.0",
                             "method": "VideoLibrary.GetMovieDetails",
                             "params": {
@@ -648,11 +649,6 @@ def set_home_background(image):
 
 def launch_t9():
     log("Launching T9 Input Window")
-    # Set initial ReloadID to trigger list load immediately with current state
-    xbmcgui.Window(10000).setProperty("MFG.ReloadID", "first_" + str(time.time()))
-    # 初始状态设为刷新中，以便窗口打开时先隐藏列表，加载完后再淡入
-    # xbmcgui.Window(10000).setProperty("MFG.IsRefreshing", "true")
-
     skin_name = get_skin_name()
 
     # 3. Set Font Properties
@@ -685,23 +681,24 @@ def launch_t9():
         if os.path.exists(horizon_xml_path):
             xml_file = horizon_xml
 
-    from lib import window_handler
-    # 创建并显示窗口
-    w = window_handler.FilterWindow(xml_file, ADDON_PATH, 'Default', '1080i')
-    w.doModal()
-    w.cleanup()
+    home = xbmcgui.Window(10000)
+    home.clearProperty("MFG.T9Input")
+    home.clearProperty("MFG.IsRefreshing")
+    reload_id = "first_" + uuid.uuid4().hex
+    access = library_access.get_access()
+    if access.available:
+        filter_cache.start(reload_id, _filter_query(), access)
+    try:
+        home.setProperty("MFG.ReloadID", reload_id)
+        from lib import window_handler
+        w = window_handler.FilterWindow(xml_file, ADDON_PATH, 'Default', '1080i')
+        w.doModal()
+        w.cleanup()
+    finally:
+        filter_cache.discard(reload_id)
 
-    del w
 
-def filter_list(reload_param):
-    # 先清空，再填充新的，保证页面永远都是显示前两行
-    if reload_param.startswith("clear_"):
-        xbmcplugin.endOfDirectory(HANDLE, cacheToDisc=False)
-        return
-
-    import base64
-    
-    # 1. Load state from Skin
+def _filter_query(t9_input=""):
     filter_state = {}
     blob = xbmc.getInfoLabel('Skin.String(MFG.State)')
     if blob:
@@ -711,7 +708,6 @@ def filter_list(reload_param):
         except Exception as e:
             log(f"Error loading state blob: {e}")
 
-    # 2. Convert state to filters
     filters = {}
     for group, item in filter_state.items():
         if group == 'filter.rating':
@@ -724,27 +720,31 @@ def filter_list(reload_param):
             if val is not None:
                 filters[group] = val
 
-    # 3. T9 Input
-    t9_input = xbmcgui.Window(10000).getProperty("MFG.T9Input")
-    filter_limit = int(get_setting('filter_limit') or 300)
-    search_limit = int(get_setting('search_limit') or 72)
-    limit = filter_limit
-    if t9_input:
-        t9_digits = "".join(ch for ch in str(t9_input) if ch.isdigit())
-        if t9_digits or t9_input.strip():
-                # 纯数字输入加 | 前缀避免与原始标题内容误匹配，含字母时直接传递
-                t9_value = t9_input.strip()
-                if t9_value.isdigit():
-                    t9_value = f"|{t9_value}"
-                filters["filter.t9"] = t9_value
-                limit = search_limit
-                # 当有T9输入时，只保留影视范围、排序和T9条件
-                keys_to_keep = ["filter.mediatype", "filter.sort", "filter.t9"]
-                filters = {k: v for k, v in filters.items() if k in keys_to_keep}
+    t9_value = t9_input.strip()
+    if t9_value:
+        # T9 搜索只沿用影视范围和排序，纯数字查询限定在索引分段开头。
+        filters = {key: filters[key] for key in ("filter.mediatype", "filter.sort") if key in filters}
+        filters["filter.t9"] = f"|{t9_value}" if t9_value.isdigit() else t9_value
+        limit = int(get_setting('search_limit') or 72)
+    else:
+        limit = int(get_setting('filter_limit') or 300)
+    return {"filters": filters, "limit": limit}
 
-    # 4. Get Items
-    items = library.jsonrpc_get_items(filters=filters, limit=limit)
-    # 5. Populate List
+
+def filter_list(reload_param):
+    # 先清空，再填充新的，保证页面永远都是显示前两行
+    if reload_param.startswith("clear_"):
+        xbmcplugin.endOfDirectory(HANDLE, cacheToDisc=False)
+        return
+
+    home = xbmcgui.Window(10000)
+    query = _filter_query(home.getProperty("MFG.T9Input"))
+    access = library_access.get_access()
+    items = filter_cache.take(reload_param, query, access.cache_key)
+    if items is None:
+        items = library.get_items(access, **query)
+    else:
+        log(f"Used filter prefetch for {reload_param}: {len(items)} items")
     
     list_items = []
     for m in items:
@@ -760,7 +760,7 @@ def filter_list(reload_param):
         # 首次加载要的是快,不使用淡入效果
         # 列表加载完成，触发淡入动画
         xbmc.sleep(100)
-        xbmcgui.Window(10000).setProperty("MFG.IsRefreshing", "false")
+        home.setProperty("MFG.IsRefreshing", "false")
     log(f"Filtered list populated with {len(list_items)} items")
 
 def set_vs10_mode(target_mode=None):
@@ -1067,7 +1067,7 @@ def router(paramstring):
         return
 
     if mode == "filter_list":
-        reload_param = params.get('reload')
+        reload_param = params.get('reload', '')
         filter_list(reload_param)
         return
 

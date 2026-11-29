@@ -40,6 +40,12 @@
     *   最多修正当前播放集前方10集，后方10集。
     *   可在插件设置中关闭此功能。
 
+### 片库访问方式
+
+在插件设置的「通用 → 片库访问方式」可选择 SQLite 直连或 JSON-RPC。默认使用 SQLite 直连，支持 Kodi 21 和 22。
+
+SQLite 直连自动使用 Kodi 配置的数据库目录和库名。通过 Kodi 的 `advancedsettings.xml` 更改数据库位置后，插件会从该位置读取视频库。使用 MySQL 等数据库时，请选择 JSON-RPC。
+
 ### EstuarySearch 皮肤专属功能
 
 1.  **自定义全局背景**

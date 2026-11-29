@@ -141,3 +141,31 @@ msgstr ""
 msgctxt "#32036"
 msgid "When enabled, automatically load matching external subtitles from the ISO file's folder when playback starts. Changes take effect the next time playback starts."
 msgstr ""
+
+msgctxt "#32037"
+msgid "Video library access"
+msgstr ""
+
+msgctxt "#32038"
+msgid "Choose Kodi JSON-RPC or direct access to the SQLite video database."
+msgstr ""
+
+msgctxt "#32039"
+msgid "JSON-RPC"
+msgstr ""
+
+msgctxt "#32040"
+msgid "Direct SQLite"
+msgstr ""
+
+msgctxt "#32043"
+msgid "Direct SQLite does not support the database type configured by Kodi. Select JSON-RPC in the add-on settings."
+msgstr ""
+
+msgctxt "#32044"
+msgid "Unable to locate the SQLite video database. Check the video database configuration in Kodi advancedsettings.xml."
+msgstr ""
+
+msgctxt "#32045"
+msgid "Unable to access the SQLite video database. Check the Kodi database version and file access."
+msgstr ""

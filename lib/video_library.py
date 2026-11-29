@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from .common import jsonrpc_request, log
+from .common import log
 import xbmc
 import xbmcgui
 import datetime
@@ -21,7 +21,7 @@ def has_t9_filter(filters):
         return False
     return bool(str(t9).strip())
 
-def get_inprogress_episodes_map():
+def get_inprogress_episodes_map(read):
     """
     获取所有正在观看的剧集，并返回 {tvshowid: partial_progress_sum} 的映射。
     单集的进度计算方式为 (resume_position / total_duration)。
@@ -47,7 +47,7 @@ def get_inprogress_episodes_map():
             "id": "inprogress_eps"
         }
 
-        data = jsonrpc_request(params) or {}
+        data = read(params) or {}
 
         episodes = data.get("episodes", [])
         
@@ -393,90 +393,7 @@ def sort_items_locally(items, sort_obj):
         log(f"Sort failed: {e}")
     return items
 
-def get_documentary_items(limit, filters=None):
-    filter_obj_movie = build_filter(filters=filters, media_type="movie")
-    filter_obj_tv = build_filter(filters=filters, media_type="tvshow")
-    sort_obj = build_sort(filters=filters)
-    
-    # Add "genre contains 纪录片" OR "genre contains Documentary" rule
-    doc_rule = {
-        "or": [
-            {"field": "genre", "operator": "contains", "value": "纪录"},
-            {"field": "genre", "operator": "contains", "value": "记录"},
-            {"field": "genre", "operator": "contains", "value": "Documentary"}
-        ]
-    }
-    
-    def add_rule(f_obj, rule):
-        if f_obj:
-            if "and" in f_obj:
-                f_obj["and"].append(rule)
-            else:
-                f_obj = {"and": [f_obj, rule]}
-        else:
-            f_obj = {"and": [rule]}
-        return f_obj
-
-    filter_obj_movie = add_rule(filter_obj_movie, doc_rule)
-    filter_obj_tv = add_rule(filter_obj_tv, doc_rule)
-
-    # 获取电影
-    movie_props = ["title", "art", "dateadded", "rating", "year", "file", "resume", "runtime", "lastplayed"]
-    params_movies = {
-        "jsonrpc": "2.0", "id": "movies",
-        "method": "VideoLibrary.GetMovies",
-        "params": {
-            "properties": movie_props,
-            "limits": {"start": 0, "end": limit},
-            "sort": sort_obj,
-            "filter": filter_obj_movie
-        }
-    }
-    
-    # 获取剧集
-    tv_props = ["title", "art", "dateadded", "rating", "year", "episode", "watchedepisodes", "file", "lastplayed"]
-    params_tv = {
-        "jsonrpc": "2.0", "id": "tvshows",
-        "method": "VideoLibrary.GetTVShows",
-        "params": {
-            "properties": tv_props,
-            "limits": {"start": 0, "end": limit},
-            "sort": sort_obj,
-            "filter": filter_obj_tv
-        }
-    }
-
-    # 执行批量请求
-    batch_cmds = [params_movies, params_tv]
-    items = []
-    
-    try:
-        results = jsonrpc_request(batch_cmds) or []
-        
-        if isinstance(results, list):
-            for res in results:
-                if "result" in res:
-                    res_val = res["result"]
-                    if "movies" in res_val:
-                        movies = res_val["movies"]
-                        for m in movies: m["media_type"] = "movie"
-                        items.extend(movies)
-                    elif "tvshows" in res_val:
-                        tvshows = res_val["tvshows"]
-                        for t in tvshows: t["media_type"] = "tvshow"
-                        items.extend(tvshows)
-    except Exception as e:
-        log(f"Error fetching doc items batch: {e}")
-
-    # 排序合并后的结果
-    items = sort_items_locally(items, sort_obj)
-    
-    # 合并后应用限制？
-    # 如果我们分别为每个获取了 limit=500，我们最多有 1000 个。
-    # 我们应该切片到限制大小。
-    return items[:limit]
-
-def get_movieset_progress_map():
+def get_movieset_progress_map(read):
     """
     获取所有属于电影集的电影，并计算每个电影集的 {setid: {'total': count, 'watched': count, 'partial': float}}
     """
@@ -494,7 +411,7 @@ def get_movieset_progress_map():
             "id": "set_movies"
         }
 
-        data = jsonrpc_request(params) or {}
+        data = read(params) or {}
 
         movies = data.get("movies", [])
         
@@ -537,7 +454,7 @@ def get_movieset_progress_map():
         log(f"Error fetching movieset progress: {e}")
         return {}
 
-def get_movie_items(filters, limit):
+def get_movie_items(read, filters, limit):
     sort_obj = build_sort(filters)
 
     filter_obj = build_filter(filters, media_type="movie")
@@ -556,13 +473,13 @@ def get_movie_items(filters, limit):
     }
     if filter_obj: params["params"]["filter"] = filter_obj
 
-    data = jsonrpc_request(params) or {}
+    data = read(params) or {}
     items = data.get("movies", [])
     for item in items: item["media_type"] = "movie"
 
     return sort_items_locally(items, sort_obj)
 
-def get_tvshow_items(filters, limit):
+def get_tvshow_items(read, filters, limit):
     sort_obj = build_sort(filters)
 
     filter_obj = build_filter(filters, media_type="tvshow")
@@ -581,11 +498,11 @@ def get_tvshow_items(filters, limit):
     }
     if filter_obj: params["params"]["filter"] = filter_obj
 
-    data = jsonrpc_request(params) or {}
+    data = read(params) or {}
     items = data.get("tvshows", [])
 
     # Attach partial progress
-    partial_progress_map = get_inprogress_episodes_map()
+    partial_progress_map = get_inprogress_episodes_map(read)
     for item in items:
         item["media_type"] = "tvshow"
         tid = item.get("tvshowid")
@@ -594,7 +511,7 @@ def get_tvshow_items(filters, limit):
 
     return sort_items_locally(items, sort_obj)
 
-def get_set_items(filters, limit):
+def get_set_items(read, filters, limit):
     sort_obj = build_sort(filters)
 
     # Complex filter logic for sets
@@ -627,7 +544,7 @@ def get_set_items(filters, limit):
     set_basic_filter = build_filter(basic_filters, media_type="set")
     if set_basic_filter: params["params"]["filter"] = set_basic_filter
 
-    data = jsonrpc_request(params) or {}
+    data = read(params) or {}
     items = data.get("sets", [])
 
     # T9 本地过滤（GetMovieSets 不支持 plot filter）
@@ -657,7 +574,7 @@ def get_set_items(filters, limit):
                 "params": {"properties": ["setid"], "filter": movie_filter},
                 "id": "set_complex_lookup"
             }
-            lookup_data = jsonrpc_request(params_lookup) or {}
+            lookup_data = read(params_lookup) or {}
             movies = lookup_data.get("movies", [])
             valid_set_ids = {m.get("setid") for m in movies if m.get("setid")}
 
@@ -669,7 +586,7 @@ def get_set_items(filters, limit):
     for item in items: item["media_type"] = "set"
 
     # Attach set progress and filter single-movie sets
-    set_progress_map = get_movieset_progress_map()
+    set_progress_map = get_movieset_progress_map(read)
     filtered_items = []
     
     for item in items:
@@ -697,7 +614,7 @@ def get_set_items(filters, limit):
 
     return sort_items_locally(items, sort_obj)[:limit]
 
-def get_concert_items(filters, limit):
+def get_concert_items(read, filters, limit):
     # 演唱会仅查询电影，并在原筛选条件上追加音乐类型条件。
     sort_obj = build_sort(filters)
     music_rule = {"field": "genre", "operator": "is", "value": "音乐"}
@@ -733,7 +650,7 @@ def get_concert_items(filters, limit):
         }
     }
 
-    data = jsonrpc_request(params) or {}
+    data = read(params) or {}
     items = data.get("movies", [])
 
     # 严格条件：类型必须且只能有一条，并且该条是“音乐”。
@@ -746,7 +663,7 @@ def get_concert_items(filters, limit):
 
     return sort_items_locally(filtered_items, sort_obj)[:limit]
 
-def get_documentary_items(filters, limit):
+def get_documentary_items(read, filters, limit):
     sort_obj = build_sort(filters)
 
     # Fetch both movies and tvshows with doc genre
@@ -789,7 +706,7 @@ def get_documentary_items(filters, limit):
 
     items = []
     try:
-        results = jsonrpc_request(batch_cmds) or []
+        results = read(batch_cmds) or []
         if isinstance(results, list):
             for res in results:
                 if "result" in res:
@@ -806,7 +723,7 @@ def get_documentary_items(filters, limit):
 
     return sort_items_locally(items, sort_obj)[:limit]
 
-def get_mixed_items(filters, limit):
+def get_mixed_items(read, filters, limit):
     sort_obj = build_sort(filters)
 
     # Fetch all movies and tvshows
@@ -835,7 +752,7 @@ def get_mixed_items(filters, limit):
 
     items = []
     try:
-        results = jsonrpc_request(batch_cmds) or []
+        results = read(batch_cmds) or []
         if isinstance(results, list):
             for res in results:
                 if "result" in res:
@@ -874,25 +791,28 @@ def _t9_match_distance(field_value, search_str):
     return min_dist
 
 
-def jsonrpc_get_items(filters=None, limit=500):
+def get_items(access, filters=None, limit=500):
+    if not access.available:
+        return []
+    read = access.read
     media_type = get_filter_val(filters, "filter.mediatype", "all")
     t9_val = get_filter_val(filters, "filter.t9")
     t9_active = t9_val is not None and str(t9_val).strip() != "" and not str(t9_val).strip().startswith('|')
 
-    log(f"jsonrpc_get_items: type={media_type}, limit={limit}")
+    log(f"get_items: backend={access.mode}, type={media_type}, limit={limit}")
 
     if media_type == "电影":
-        items = get_movie_items(filters, limit)
+        items = get_movie_items(read, filters, limit)
     elif media_type == "剧集":
-        items = get_tvshow_items(filters, limit)
+        items = get_tvshow_items(read, filters, limit)
     elif media_type == "系列电影":
-        items = get_set_items(filters, limit)
+        items = get_set_items(read, filters, limit)
     elif media_type == "演唱会":
-        items = get_concert_items(filters, limit)
+        items = get_concert_items(read, filters, limit)
     elif media_type == "纪录片":
-        items = get_documentary_items(filters, limit)
+        items = get_documentary_items(read, filters, limit)
     else:
-        items = get_mixed_items(filters, limit)
+        items = get_mixed_items(read, filters, limit)
 
     # T9 搜索时按距离稳定排序，距离相同的项保持用户排序
     if t9_active:

@@ -141,3 +141,31 @@ msgstr "自动加载 ISO 外挂字幕"
 msgctxt "#32036"
 msgid "When enabled, automatically load matching external subtitles from the ISO file's folder when playback starts. Changes take effect the next time playback starts."
 msgstr "启用后，播放 ISO 视频时自动加载同目录下与 ISO 文件名匹配的外挂字幕。更改在下次开始播放时生效。"
+
+msgctxt "#32037"
+msgid "Video library access"
+msgstr "片库访问方式"
+
+msgctxt "#32038"
+msgid "Choose Kodi JSON-RPC or direct access to the SQLite video database."
+msgstr "选择通过 Kodi JSON-RPC 或直接通过 SQLite 读写视频片库。"
+
+msgctxt "#32039"
+msgid "JSON-RPC"
+msgstr "JSON-RPC"
+
+msgctxt "#32040"
+msgid "Direct SQLite"
+msgstr "SQLite 直连"
+
+msgctxt "#32043"
+msgid "Direct SQLite does not support the database type configured by Kodi. Select JSON-RPC in the add-on settings."
+msgstr "高级设置中的视频数据库类型不支持 SQLite 直连，请在插件设置中选择 JSON-RPC。"
+
+msgctxt "#32044"
+msgid "Unable to locate the SQLite video database. Check the video database configuration in Kodi advancedsettings.xml."
+msgstr "无法定位 SQLite 视频库，请检查 Kodi 高级设置中的视频库配置。"
+
+msgctxt "#32045"
+msgid "Unable to access the SQLite video database. Check the Kodi database version and file access."
+msgstr "无法访问 SQLite 视频库，请检查数据库版本和文件读写权限。"

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import xbmc
 from lib.common import jsonrpc_request, log
+from lib.library_access import get_access
 
 # 单次补全窗口限制为当前集前后各 10 集，减少 JSON-RPC 次数。
 MAX_PLAYLIST_ITEMS_BEFORE = 10
@@ -84,7 +85,7 @@ def get_season_episode(tvshow_id, season):
     if tvshow_id in (None, -1) or season in (None, -1):
         return None
 
-    result = jsonrpc_request({
+    result = get_access().read({
         "jsonrpc": "2.0",
         "method": "VideoLibrary.GetEpisodes",
         "params": {
