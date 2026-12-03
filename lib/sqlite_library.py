@@ -1,7 +1,7 @@
 from contextlib import closing, contextmanager
 from pathlib import Path
 import re
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, unquote_plus
 
 try:
     import sqlite3
@@ -81,6 +81,9 @@ _TEXT_OPERATORS = {
     'isnot': ('NOT LIKE', '{}'),
 }
 _URL_ESCAPE = re.compile(r'%[0-9A-Fa-f]{2}')
+_URL_SCHEME = re.compile(r'^[a-z][a-z0-9+.-]*://', re.IGNORECASE)
+_HTTP_STYLE_OPTION_SCHEMES = {'http', 'https', 'dav', 'davs', 'shout', 'shouts', 'plugin', 'rtsp'}
+_PIPE_OPTION_SCHEMES = _HTTP_STYLE_OPTION_SCHEMES | {'ftp', 'ftps', 'nfs'}
 
 
 def _filter_sql(rule, media):
@@ -141,10 +144,35 @@ def _order_sql(media, sort):
 
 
 def _media_file(folder, filename):
-    if not filename or not folder or '://' in filename:
+    if not filename or not folder or _URL_SCHEME.match(filename):
         return filename or folder
+
+    protocol_options = {}
+    scheme = folder.partition('://')[0].lower() if '|' in folder else ''
+    if scheme in _PIPE_OPTION_SCHEMES:
+        folder, _, folder_options = folder.partition('|')
+        filename, _, file_options = filename.partition('|')
+
+        # Kodi 先拼接目录和文件名，再附上 URL 参数和协议选项。
+        option_pattern = r'[?;#]' if scheme in _HTTP_STYLE_OPTION_SCHEMES else r'\?'
+        url_options = re.search(option_pattern, folder)
+        if url_options:
+            option_start = url_options.start()
+            if not re.search(option_pattern, filename):
+                filename += folder[option_start:]
+            folder = folder[:option_start]
+
+        # 同名协议选项以文件的值为准，保留选项原有的编码。
+        for option in (folder_options + '&' + file_options).split('&'):
+            key = unquote_plus(option.partition('=')[0])
+            if key:
+                protocol_options[key] = option
+
     separator = '\\' if '\\' in folder and '/' not in folder else '/'
-    return folder.rstrip('/\\') + separator + filename
+    path = folder.rstrip('/\\') + separator + filename
+    if protocol_options:
+        path += '|' + '&'.join(protocol_options.values())
+    return path
 
 
 def _art_url(url, schema):
