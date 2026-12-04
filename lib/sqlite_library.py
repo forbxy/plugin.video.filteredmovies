@@ -32,7 +32,26 @@ _PROGRESS_FIELDS = {
     'playcount': 'COALESCE(v.playCount, 0)',
 }
 _RATING = 'COALESCE(v.rating, 0.0)'
-_SET_MEMBERS = 'FROM movie_view m WHERE m.idSet = v.idSet AND m.isDefaultVersion = 1'
+_SET_STATS_JOIN = '''
+    LEFT JOIN (
+        SELECT idSet,
+               MAX(CAST(premiered AS INTEGER)) AS year,
+               AVG(NULLIF(rating, 0)) AS rating,
+               MAX(dateAdded) AS dateadded,
+               MAX(lastPlayed) AS lastplayed,
+               CASE WHEN MIN(COALESCE(playCount, 0)) > 0
+                    THEN CAST(AVG(playCount) AS INTEGER) END AS playcount
+        FROM movie_view
+        WHERE idSet IS NOT NULL AND isDefaultVersion = 1
+        GROUP BY idSet
+    ) AS stats ON stats.idSet = v.idSet'''
+_SET_STATS_FIELDS = {
+    'year': 'COALESCE(stats.year, 0)',
+    'rating': 'COALESCE(stats.rating, 0.0)',
+    'dateadded': "COALESCE(stats.dateadded, '')",
+    'lastplayed': "COALESCE(stats.lastplayed, '')",
+    'playcount': 'COALESCE(stats.playcount, 0)',
+}
 _FIELDS = {
     'movie': {
         **_PROGRESS_FIELDS,
@@ -60,12 +79,7 @@ _FIELDS = {
     },
     'set': {
         'plot': "COALESCE(v.strOverview, '')",
-        'year': f'(SELECT COALESCE(MAX(CAST(m.premiered AS INTEGER)), 0) {_SET_MEMBERS})',
-        'rating': f'(SELECT COALESCE(AVG(NULLIF(m.rating, 0)), 0.0) {_SET_MEMBERS})',
-        'dateadded': f"(SELECT COALESCE(MAX(m.dateAdded), '') {_SET_MEMBERS})",
-        'lastplayed': f"(SELECT COALESCE(MAX(m.lastPlayed), '') {_SET_MEMBERS})",
-        'playcount': '(SELECT CASE WHEN MIN(COALESCE(m.playCount, 0)) > 0 '
-                     f'THEN CAST(AVG(m.playCount) AS INTEGER) ELSE 0 END {_SET_MEMBERS})',
+        **_SET_STATS_FIELDS,
     },
 }
 _INDEX_FIELDS = {
@@ -210,6 +224,8 @@ def _add_art(db, media, items, id_key, schema):
 def _select_items(db, media, params, schema):
     table, id_column, id_key = _TABLES[media]
     props = params.get('properties', [])
+    sort = params.get('sort', {})
+    source = f'{table} v'
     columns = [f'v.{id_column} AS {id_key}', f"COALESCE({_TITLE[media]}, '') AS label"]
     columns.extend(f'{_FIELDS[media][prop]} AS {prop}' for prop in props if prop in _FIELDS[media])
     if 'file' in props:
@@ -224,7 +240,10 @@ def _select_items(db, media, params, schema):
     if media == 'movie':
         where.append('v.isDefaultVersion = 1')
     if media == 'set':
-        where.append('EXISTS (SELECT 1 FROM movie m WHERE m.idSet = v.idSet)')
+        where.append('v.idSet IN (SELECT idSet FROM movie WHERE idSet IS NOT NULL)')
+        # T9 建索引只读标题和介绍，可以跳过合集统计。
+        if params.get('filter') or _SET_STATS_FIELDS.keys() & {*props, sort.get('method')}:
+            source += _SET_STATS_JOIN
     if 'movieid' in params:
         where.append('v.idMovie = ?')
         values.append(params['movieid'])
@@ -239,10 +258,10 @@ def _select_items(db, media, params, schema):
         where.append(condition)
         values.extend(arguments)
 
-    sql = f"SELECT {', '.join(columns)} FROM {table} v"
+    sql = f"SELECT {', '.join(columns)} FROM {source}"
     if where:
         sql += ' WHERE ' + ' AND '.join(where)
-    sql += ' ORDER BY ' + _order_sql(media, params.get('sort', {}))
+    sql += ' ORDER BY ' + _order_sql(media, sort)
     limits = params.get('limits', {})
     start, end = limits.get('start', 0), limits.get('end', 0)
     sql += ' LIMIT ? OFFSET ?'
